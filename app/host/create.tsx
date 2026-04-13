@@ -1,12 +1,12 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Button } from "@/components/common/Button";
 import { Card } from "@/components/common/Card";
 import { Screen } from "@/components/common/Screen";
 import { TextField } from "@/components/common/TextField";
 import { createHunt } from "@/features/hunts/api";
-import { spacing, typography } from "@/theme";
+import { colors, spacing, typography } from "@/theme";
 import { getErrorMessage } from "@/utils/error";
 
 export default function CreateHuntScreen() {
@@ -60,43 +60,74 @@ export default function CreateHuntScreen() {
 
   return (
     <Screen>
+      <ScrollView keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       <Text style={styles.title}>Create Game</Text>
-      <Card>
-        <TextField
-          label="Game Name"
-          value={name}
-          onChangeText={setName}
-          placeholder="Living Room"
-          maxLength={12}
-        />
-        <TextField
-          label="Timer (minutes, optional)"
-          value={timerMinutes}
-          onChangeText={setTimerMinutes}
-          placeholder="30"
-          keyboardType="decimal-pad"
-        />
-      </Card>
-      <View style={styles.actions}>
-        <Button label="Create Game" onPress={onCreate} loading={loading} />
+      <Text style={styles.subtitle}>Describe your game's environment, and let players know how long the game runs.</Text>
+      <View style={styles.cardsWrap}>
+        <Card flat backgroundColor="#FFD11A">
+          <View style={styles.cardInner}>
+            <View>
+              <Text style={styles.fieldLabel}>Game name</Text>
+              <TextField
+                label="Game Name"
+                value={name}
+                onChangeText={setName}
+                placeholder="Living Room"
+                maxLength={12}
+              />
+            </View>
+            <View>
+              <Text style={styles.fieldLabel}>Timer (minutes)</Text>
+              <TextField
+                label="Timer (minutes)"
+                value={timerMinutes}
+                onChangeText={setTimerMinutes}
+                placeholder="30"
+                keyboardType="decimal-pad"
+              />
+            </View>
+            <View style={styles.buttonWrap}>
+              <Button label="Add targets" tone="purple" onPress={onCreate} loading={loading} />
+            </View>
+          </View>
+        </Card>
       </View>
+      </ScrollView>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
   title: {
-    alignSelf: "stretch",
-    fontSize: typography.title,
-    fontFamily: "OpenSans_700Bold",
-    color: "#ffffff",
-    backgroundColor: "#000000",
+    fontSize: 30,
+    fontFamily: "Nunito_800ExtraBold",
+    color: "#000000",
+    paddingTop: spacing.sm + spacing.sm / 2,
+    paddingBottom: spacing.sm / 2,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: 0,
-    marginHorizontal: -spacing.md,
-    marginTop: -spacing.lg,
-    marginBottom: spacing.md,
   },
-  actions: { marginTop: spacing.md },
+  subtitle: {
+    paddingHorizontal: spacing.md,
+    fontSize: typography.body,
+    color: colors.subtext,
+    fontFamily: "OpenSans_400Regular",
+  },
+  cardsWrap: {
+    paddingHorizontal: spacing.md,
+    marginTop: spacing.sm * 2,
+  },
+  cardInner: {
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    gap: spacing.md,
+  },
+  buttonWrap: {
+    marginTop: spacing.md,
+  },
+  fieldLabel: {
+    fontSize: 20,
+    fontFamily: "Nunito_800ExtraBold",
+    color: "#000000",
+    marginBottom: spacing.xs,
+  },
 });

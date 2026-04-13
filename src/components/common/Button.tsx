@@ -6,7 +6,7 @@ type ButtonProps = {
   onPress?: () => void;
   disabled?: boolean;
   loading?: boolean;
-  tone?: "black" | "purple";
+  tone?: "black" | "purple" | "darkPurple" | "secondary" | "pink";
   leftIcon?: React.ReactNode;
 };
 
@@ -15,18 +15,19 @@ export function Button({ label, onPress, disabled = false, loading = false, tone
     <Pressable
       style={({ pressed }) => [
         styles.button,
-        tone === "purple" ? styles.purple : styles.black,
+        tone === "secondary" ? styles.secondary : tone === "darkPurple" ? styles.darkPurple : tone === "purple" ? styles.purpleStyle : tone === "pink" ? styles.pink : styles.primary,
         pressed ? styles.pressed : null,
+        disabled ? styles.disabled : null,
       ]}
       onPress={onPress}
       disabled={disabled}
     >
       {loading ? (
-        <ActivityIndicator color="#ffffff" />
+        <ActivityIndicator color={tone === "secondary" ? colors.text : "#ffffff"} />
       ) : (
         <View style={styles.content}>
           {leftIcon ? <View style={styles.iconWrap}>{leftIcon}</View> : null}
-          <Text style={styles.label}>{label}</Text>
+          <Text style={[styles.label, tone === "secondary" ? styles.labelSecondary : styles.labelPrimary]}>{label}</Text>
         </View>
       )}
     </Pressable>
@@ -35,23 +36,39 @@ export function Button({ label, onPress, disabled = false, loading = false, tone
 
 const styles = StyleSheet.create({
   button: {
-    borderRadius: 14,
+    borderRadius: 999,
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: spacing.md - 2,
-    paddingHorizontal: spacing.md,
-    minHeight: 48,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    minHeight: 52,
   },
-  black: {
+  primary: {
+    backgroundColor: "#000000",
+  },
+  purpleStyle: {
     backgroundColor: colors.primary,
   },
-  purple: {
-    backgroundColor: "#6d28d9",
+  darkPurple: {
+    backgroundColor: "#4C1D95",
+  },
+  pink: {
+    backgroundColor: "#EC4899",
+  },
+  secondary: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   label: {
-    color: "#ffffff",
-    fontWeight: "600",
+    fontWeight: "700",
     fontSize: 16,
+  },
+  labelPrimary: {
+    color: "#ffffff",
+  },
+  labelSecondary: {
+    color: colors.text,
   },
   content: {
     flexDirection: "row",
@@ -62,5 +79,8 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.85,
+  },
+  disabled: {
+    opacity: 0.5,
   },
 });

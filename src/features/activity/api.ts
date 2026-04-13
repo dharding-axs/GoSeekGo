@@ -7,7 +7,7 @@ export async function listActivityEvents(huntId: string, limit = 20): Promise<Ac
 
   const { data, error } = await supabase
     .from("activity_events")
-    .select("*")
+    .select("*, players(display_name)")
     .eq("hunt_id", huntId)
     .order("created_at", { ascending: false })
     .limit(limit)

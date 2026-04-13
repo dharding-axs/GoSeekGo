@@ -2,9 +2,9 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { Audio } from "expo-av";
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Ionicons } from "@expo/vector-icons";
-import { Alert, Image, Linking, Modal, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Animated, Easing, Image, LayoutAnimation, Linking, Modal, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, UIManager, View } from "react-native";
 import { Button } from "@/components/common/Button";
 import { Card } from "@/components/common/Card";
 import { Screen } from "@/components/common/Screen";
@@ -42,6 +42,10 @@ const COMPRESSED_RECORDING_OPTIONS: Audio.RecordingOptions = {
   },
 };
 
+if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
+
 export default function AddTargetsScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ huntId: string; huntCode?: string; huntName?: string }>();
@@ -62,6 +66,8 @@ export default function AddTargetsScreen() {
   const [expandedImageUri, setExpandedImageUri] = useState<string | null>(null);
   const [geotagPreference, setGeotagPreference] = useState<"unknown" | "enabled" | "disabled">("unknown");
   const [didPromptGeotagging, setDidPromptGeotagging] = useState(false);
+  const itemAnims = useRef<Record<string, Animated.Value>>({});
+  const flipAnim = useRef(new Animated.Value(0)).current;
   const nextItemNumber = targets.length + 1;
 
   useEffect(() => {
@@ -126,7 +132,7 @@ export default function AddTargetsScreen() {
     }
     const result = await ImagePicker.launchCameraAsync({
       mediaTypes: ["images"],
-      quality: 0.8,
+      quality: 0.2,
     });
     if (result.canceled || result.assets.length === 0) return;
     setImageUri(result.assets[0].uri);
@@ -168,7 +174,15 @@ export default function AddTargetsScreen() {
 
   const onAddTarget = async () => {
     if (!params.huntId) return;
-    const resolvedName = name.trim() || `Target ${nextItemNumber}`;
+    if (!name.trim()) {
+      Alert.alert("Name required", "Give this target a name so players know what to find.");
+      return;
+    }
+    if (!imageUri) {
+      Alert.alert("Photo required", "Add a reference photo so players know what to find.");
+      return;
+    }
+    const resolvedName = name.trim();
 
     setLoading(true);
     try {
@@ -180,15 +194,43 @@ export default function AddTargetsScreen() {
         clueAudioUri: clueVoiceNoteUri,
         referenceLocation,
       });
-      setTargets((prev) => [{ ...created, reference_image_signed_url: imageUri ?? created.reference_image_signed_url ?? null }, ...prev]);
+      const newTarget = { ...created, reference_image_signed_url: imageUri ?? created.reference_image_signed_url ?? null };
+      setLoading(false);
+
+      // Phase 1: flip card to edge (0 → 90deg, right side comes forward)
+      await new Promise<void>((resolve) => {
+        Animated.timing(flipAnim, {
+          toValue: -1,
+          duration: 200,
+          easing: Easing.in(Easing.ease),
+          useNativeDriver: true,
+        }).start(() => resolve());
+      });
+
+      // Add new target to list while card is edge-on (invisible)
+      const itemAnim = new Animated.Value(-80);
+      itemAnims.current[newTarget.id] = itemAnim;
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      setTargets((prev) => [newTarget, ...prev]);
+      Animated.spring(itemAnim, { toValue: 0, useNativeDriver: true, tension: 60, friction: 10 }).start();
+
+      // Reset form state while card is edge-on
       setName("");
       setImageUri(null);
       setReferenceLocation(null);
       setClueVoiceNoteUri(null);
       setClueVoiceNoteDurationMs(0);
+
+      // Phase 2: flip new blank card in from other side (-90 → 0deg)
+      flipAnim.setValue(1);
+      Animated.timing(flipAnim, {
+        toValue: 0,
+        duration: 200,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: true,
+      }).start();
     } catch (error) {
       Alert.alert("Unable to save target", getErrorMessage(error));
-    } finally {
       setLoading(false);
     }
   };
@@ -352,92 +394,87 @@ export default function AddTargetsScreen() {
 
   return (
     <Screen>
-      <ScrollView showsVerticalScrollIndicator={false} style={styles.scroll}>
+      <ScrollView showsVerticalScrollIndicator={false} style={styles.scroll} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>Add your targets</Text>
+        <Text style={styles.subtitle}>This is what the players will be looking for.</Text>
         <View style={styles.contentWrap}>
-          <Card>
-            <TextField
-              label={`Target ${nextItemNumber} (optional)`}
-              value={name}
-              onChangeText={setName}
-              placeholder="Disco Duck"
-            />
-            <Button
-              label="Take photo of target"
-              onPress={onCaptureImage}
-              leftIcon={<Ionicons name="camera-outline" size={18} color="#ffffff" />}
-            />
-            {imageUri ? (
-              <Pressable style={styles.previewWrap} onPress={() => setExpandedImageUri(imageUri)} accessibilityRole="button" accessibilityLabel="Expand target photo">
-                <Image source={{ uri: imageUri }} style={styles.preview} />
-                <View style={styles.popoutBadge}>
-                  <Ionicons name="expand-outline" size={16} color="#111111" />
+          <Animated.View style={{
+            transform: [
+              { perspective: 1200 },
+              { rotateY: flipAnim.interpolate({ inputRange: [-1, 0, 1], outputRange: ["-90deg", "0deg", "90deg"] }) },
+            ],
+          }}>
+          <Card flat backgroundColor="#FFD11A">
+            <View style={styles.cardInner}>
+              <View>
+                <Text style={styles.fieldLabel}>Target {nextItemNumber}</Text>
+                <TextField
+                  label={`Target ${nextItemNumber}`}
+                  value={name}
+                  onChangeText={setName}
+                  placeholder="Disco Duck"
+                />
+              </View>
+              <View>
+                <Text style={styles.fieldLabel}>Target photo</Text>
+                <Button
+                  label={imageUri ? "Retake photo" : "Snap target photo"}
+                  onPress={onCaptureImage}
+                  tone="purple"
+                  leftIcon={<Ionicons name="camera-outline" size={18} color="#ffffff" />}
+                />
+              </View>
+              {imageUri ? (
+                <Pressable style={styles.previewWrap} onPress={() => setExpandedImageUri(imageUri)} accessibilityRole="button" accessibilityLabel="Expand target photo">
+                  <Image source={{ uri: imageUri }} style={styles.preview} />
+                  <View style={styles.popoutBadge}>
+                    <Ionicons name="expand-outline" size={16} color="#111111" />
+                  </View>
+                </Pressable>
+              ) : null}
+              {imageUri ? (
+                <View style={styles.locationNoteRow}>
+                  <Ionicons name="location" size={12} color="#6d28d9" style={{ marginTop: 4 }} />
+                  <Text style={styles.locationNote}>
+                    {referenceLocation
+                      ? "Location tag captured for this target photo."
+                      : geotagPreference === "enabled"
+                        ? "Location unavailable; target will save without geotag."
+                        : "Geotagging is off. Enable location access for warm/cool clue support."}
+                  </Text>
                 </View>
-              </Pressable>
-            ) : null}
-            {imageUri ? (
-              <Text style={styles.locationNote}>
-                {referenceLocation
-                  ? "Location tag captured for this target photo."
-                  : geotagPreference === "enabled"
-                    ? "Location unavailable; target will save without geotag."
-                    : "Geotagging is off. Enable location access for warm/cool clue support."}
-              </Text>
-            ) : null}
-            <View style={styles.buttonGap}>
+              ) : null}
               <Button
-                label={clueVoiceNoteUri ? "Record new audio clue" : "Record audio clue"}
+                label={clueVoiceNoteUri ? "Record a clue" : "Record a clue"}
                 onPress={onOpenRecorder}
+                tone="purple"
                 leftIcon={<Ionicons name="mic-outline" size={18} color="#ffffff" />}
               />
-            </View>
-            {clueVoiceNoteUri ? (
-              <View style={styles.voiceNoteRow}>
-                <Text style={styles.voiceNoteLabel}>Clue audio attached ({formatDuration(clueVoiceNoteDurationMs)})</Text>
-                <Pressable
-                  style={styles.voiceNotePlayButton}
-                  onPress={() => void onTogglePreview()}
-                  accessibilityRole="button"
-                  accessibilityLabel={isPreviewPlaying ? "Stop clue audio preview" : "Play clue audio preview"}
-                >
-                  <Ionicons name={isPreviewPlaying ? "stop-circle-outline" : "play-circle-outline"} size={18} color="#111111" />
-                  <Text style={styles.voiceNotePlayText}>{isPreviewPlaying ? "Stop" : "Listen to clue"}</Text>
-                </Pressable>
+              {clueVoiceNoteUri ? (
+                <View style={styles.voiceNoteRow}>
+                  <Text style={styles.voiceNoteLabel}>Clue audio ({formatDuration(clueVoiceNoteDurationMs)})</Text>
+                  <Pressable
+                    style={styles.voiceNotePlayButton}
+                    onPress={() => void onTogglePreview()}
+                    accessibilityRole="button"
+                    accessibilityLabel={isPreviewPlaying ? "Stop clue audio preview" : "Play clue audio preview"}
+                  >
+                    <Ionicons name={isPreviewPlaying ? "stop-circle-outline" : "play-circle-outline"} size={18} color="#ffffff" />
+                    <Text style={styles.voiceNotePlayText}>{isPreviewPlaying ? "Stop" : "Listen"}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+              <View style={styles.buttonWrap}>
+                <Button label="Save this target" onPress={onAddTarget} loading={loading} />
               </View>
-            ) : null}
-            <View style={styles.actions}>
-              <Button label="Save this target" onPress={onAddTarget} loading={loading} tone="purple" />
             </View>
           </Card>
-
-          <Text style={styles.sectionTitle}>Your saved targets ({targets.length})</Text>
-          {targets.length === 0 ? <Text style={styles.empty}>No targets added yet.</Text> : null}
-          {targets.map((target) => (
-            <Card key={target.id}>
-              <View style={styles.savedItemRow}>
-                <View style={styles.savedItemInfo}>
-                  <Text style={styles.targetName}>{target.name}</Text>
-                  {target.clue ? <Text style={styles.targetText}>Clue: {target.clue}</Text> : null}
-                </View>
-                {target.reference_image_signed_url ? (
-                  <Pressable style={styles.savedItemThumbWrap} onPress={() => setExpandedImageUri(target.reference_image_signed_url ?? null)} accessibilityRole="button" accessibilityLabel="Expand saved target photo">
-                    <Image source={{ uri: target.reference_image_signed_url }} style={styles.savedItemThumb} />
-                    <View style={styles.savedPopoutBadge}>
-                      <Ionicons name="expand-outline" size={14} color="#111111" />
-                    </View>
-                  </Pressable>
-                ) : (
-                  <View style={styles.savedItemThumbFallback}>
-                    <Text style={styles.savedItemThumbFallbackText}>No photo</Text>
-                  </View>
-                )}
-              </View>
-            </Card>
-          ))}
+          </Animated.View>
 
           <View style={styles.actions}>
             <Button
               label="I'm done adding targets"
+              tone="purple"
               onPress={() =>
                 router.push({
                   pathname: "/host/lobby" as never,
@@ -450,28 +487,63 @@ export default function AddTargetsScreen() {
               }
             />
           </View>
+
+          <Text style={styles.sectionTitle}>Your saved targets ({targets.length})</Text>
+          {targets.length === 0 ? <Text style={styles.empty}>No targets added yet.</Text> : null}
+          {targets.map((target) => {
+            const slideAnim = itemAnims.current[target.id] ?? new Animated.Value(0);
+            return (
+              <Animated.View key={target.id} style={{ transform: [{ translateY: slideAnim }] }}>
+                <Card plain>
+                  <View style={styles.savedItemRow}>
+                    <View style={styles.savedItemInfo}>
+                      <Text style={styles.targetName}>{target.name}</Text>
+                      {target.clue ? <Text style={styles.targetText}>Clue: {target.clue}</Text> : null}
+                    </View>
+                    {target.reference_image_signed_url ? (
+                      <Pressable style={styles.savedItemThumbWrap} onPress={() => setExpandedImageUri(target.reference_image_signed_url ?? null)} accessibilityRole="button" accessibilityLabel="Expand saved target photo">
+                        <Image source={{ uri: target.reference_image_signed_url }} style={styles.savedItemThumb} />
+                        <View style={styles.savedPopoutBadge}>
+                          <Ionicons name="expand-outline" size={14} color="#111111" />
+                        </View>
+                      </Pressable>
+                    ) : (
+                      <View style={styles.savedItemThumbFallback}>
+                        <Text style={styles.savedItemThumbFallbackText}>No photo</Text>
+                      </View>
+                    )}
+                  </View>
+                </Card>
+              </Animated.View>
+            );
+          })}
+
         </View>
       </ScrollView>
       <Modal visible={Boolean(expandedImageUri)} transparent animationType="fade" onRequestClose={() => setExpandedImageUri(null)}>
         <View style={styles.fullscreenOverlay}>
-          <Pressable style={styles.fullscreenClose} onPress={() => setExpandedImageUri(null)} accessibilityRole="button" accessibilityLabel="Close fullscreen photo">
-            <Ionicons name="close" size={24} color="#ffffff" />
-          </Pressable>
-          {expandedImageUri ? <Image source={{ uri: expandedImageUri }} style={styles.fullscreenImage} resizeMode="contain" /> : null}
+          <View style={styles.fullscreenHeader}>
+            <Pressable style={styles.fullscreenClose} onPress={() => setExpandedImageUri(null)} accessibilityRole="button" accessibilityLabel="Close fullscreen photo">
+              <Ionicons name="close" size={22} color="#ffffff" />
+            </Pressable>
+          </View>
+          <View style={styles.fullscreenImageWrap}>
+            {expandedImageUri ? <Image source={{ uri: expandedImageUri }} style={styles.fullscreenImage} resizeMode="contain" /> : null}
+          </View>
         </View>
       </Modal>
       <Modal visible={recorderVisible} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => void onCloseRecorder()}>
         <SafeAreaView style={styles.recorderScreen}>
           <View style={styles.recorderHeader}>
             <Pressable style={styles.recorderCloseButton} onPress={() => void onCloseRecorder()} accessibilityRole="button" accessibilityLabel="Close recorder">
-              <Ionicons name="close" size={22} color="#111111" />
+              <Ionicons name="close" size={22} color="#ffffff" />
             </Pressable>
           </View>
           <View style={{ flex: 1 }} />
           <View style={styles.recorderTitleSection}>
-            <Text style={styles.recorderTitle}>Record Audio Clue</Text>
+            <Text style={styles.recorderTitle}>Record a clue</Text>
             <Text style={styles.recorderSubtitle}>
-              Add enough information to point a player in the right direction without revealing too much that gives away the target.
+              Provide enough information to help direct a player near your target without giving away it's exact location.
             </Text>
           </View>
 
@@ -485,29 +557,25 @@ export default function AddTargetsScreen() {
 
           <Text style={styles.recorderTimer}>{formatDuration(recordingElapsedMs)}</Text>
 
-          <View style={{ flex: 1 }} />
-
           <View style={styles.recorderActions}>
             {isRecording ? (
-              <>
-                <Button
-                  label="Stop and attach audio"
-                  onPress={() => void stopAndAttachVoiceRecording()}
-                  leftIcon={<Ionicons name="stop-circle-outline" size={18} color="#ffffff" />}
-                />
-                <Button label="Close" onPress={() => void onCloseRecorder()} tone="purple" />
-              </>
+              <Button
+                label="Stop recording"
+                tone="purple"
+                onPress={() => void stopAndAttachVoiceRecording()}
+                leftIcon={<Ionicons name="stop-circle-outline" size={18} color="#ffffff" />}
+              />
             ) : (
-              <>
-                <Button
-                  label={clueVoiceNoteUri ? "Record new clue" : "Start recording"}
-                  onPress={() => void startVoiceRecording()}
-                  leftIcon={<Ionicons name="mic-outline" size={18} color="#ffffff" />}
-                />
-                <Button label="Close" onPress={() => void onCloseRecorder()} tone="purple" />
-              </>
+              <Button
+                label="Start recording"
+                tone="purple"
+                onPress={() => void startVoiceRecording()}
+                leftIcon={<Ionicons name="mic-outline" size={18} color="#ffffff" />}
+              />
             )}
           </View>
+
+          <View style={{ flex: 1 }} />
         </SafeAreaView>
       </Modal>
     </Screen>
@@ -540,18 +608,36 @@ function formatDuration(durationMs: number) {
 }
 
 const styles = StyleSheet.create({
-  scroll: { marginTop: -spacing.lg, marginHorizontal: -spacing.md },
-  contentWrap: { paddingHorizontal: spacing.md },
+  scroll: { marginHorizontal: -spacing.md },
+  contentWrap: { paddingHorizontal: spacing.md * 2, marginTop: spacing.sm * 2 },
   title: {
-    alignSelf: "stretch",
-    fontSize: typography.title,
-    fontFamily: "OpenSans_700Bold",
-    color: "#ffffff",
-    backgroundColor: "#000000",
+    fontSize: 30,
+    fontFamily: "Nunito_800ExtraBold",
+    color: "#000000",
+    paddingTop: spacing.sm + spacing.sm / 2,
+    paddingBottom: spacing.sm / 2,
+    paddingHorizontal: spacing.md * 2,
+  },
+  subtitle: {
+    paddingHorizontal: spacing.md * 2,
+    fontSize: typography.body,
+    color: colors.subtext,
+    fontFamily: "OpenSans_400Regular",
+  },
+  cardInner: {
+    paddingVertical: spacing.md,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: 0,
-    marginBottom: spacing.md,
+    gap: spacing.md,
+  },
+
+  fieldLabel: {
+    fontSize: 20,
+    fontFamily: "Nunito_800ExtraBold",
+    color: "#000000",
+    marginBottom: spacing.xs,
+  },
+  buttonWrap: {
+    marginTop: spacing.md,
   },
   actions: { marginTop: spacing.md, marginBottom: spacing.md },
   buttonGap: { marginTop: spacing.md },
@@ -565,34 +651,39 @@ const styles = StyleSheet.create({
     height: 180,
     backgroundColor: "#e5e7eb",
   },
+  locationNoteRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 4,
+  },
   locationNote: {
-    marginTop: spacing.xs,
-    color: colors.subtext,
+    color: "#000000",
     fontFamily: "OpenSans_400Regular",
     fontSize: 12,
+    flex: 1,
   },
   sectionTitle: {
     marginTop: spacing.lg,
     marginBottom: spacing.sm,
-    color: "#ffffff",
-    fontSize: typography.subtitle,
-    fontFamily: "OpenSans_700Bold",
+    color: colors.text,
+    fontSize: 20,
+    fontFamily: "Nunito_800ExtraBold",
   },
-  empty: { color: "#ffffff", fontFamily: "OpenSans_400Regular" },
+  empty: { color: colors.subtext, fontFamily: "OpenSans_400Regular" },
   savedItemRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
   savedItemInfo: { flex: 1 },
-  savedItemThumbWrap: { width: 64, height: 64, borderRadius: 10, overflow: "hidden" },
-  savedItemThumb: { width: 64, height: 64, borderRadius: 10, backgroundColor: "#e5e7eb" },
+  savedItemThumbWrap: { width: 64, height: 64, borderRadius: 999, overflow: "hidden" },
+  savedItemThumb: { width: 64, height: 64, borderRadius: 999, backgroundColor: "#e5e7eb" },
   savedItemThumbFallback: {
     width: 64,
     height: 64,
-    borderRadius: 10,
+    borderRadius: 999,
     backgroundColor: "#e5e7eb",
     alignItems: "center",
     justifyContent: "center",
   },
   savedItemThumbFallbackText: { color: colors.subtext, fontSize: 11, fontWeight: "600" },
-  targetName: { color: colors.text, fontSize: typography.body, fontWeight: "700", marginBottom: spacing.xs },
+  targetName: { color: colors.text, fontSize: typography.body, fontFamily: "Nunito_800ExtraBold", marginBottom: spacing.xs },
   targetText: { color: colors.subtext, marginBottom: spacing.xs, fontFamily: "OpenSans_400Regular" },
   voiceNoteRow: {
     marginTop: spacing.xs,
@@ -603,7 +694,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   voiceNoteLabel: {
-    color: colors.subtext,
+    color: "#000000",
     fontFamily: "OpenSans_400Regular",
     fontSize: 12,
   },
@@ -611,13 +702,13 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    backgroundColor: "#e5e7eb",
+    backgroundColor: "#4C1D95",
     borderRadius: 999,
-    paddingHorizontal: spacing.xs,
-    paddingVertical: 4,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
   },
   voiceNotePlayText: {
-    color: "#111111",
+    color: "#ffffff",
     fontSize: 12,
     fontWeight: "600",
   },
@@ -646,73 +737,81 @@ const styles = StyleSheet.create({
   fullscreenOverlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.95)",
+    paddingTop: spacing.xl,
+  },
+  fullscreenHeader: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    paddingLeft: spacing.md * 2,
+    paddingRight: spacing.md * 2 - 10,
+    paddingTop: 30,
+    marginBottom: spacing.sm,
+    zIndex: 2,
+  },
+  fullscreenClose: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: "rgba(255,255,255,0.15)",
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xl,
+  },
+  fullscreenImageWrap: {
+    flex: 1,
+    justifyContent: "center",
+    transform: [{ translateY: -40 }],
   },
   fullscreenImage: {
     width: "100%",
     height: "100%",
   },
-  fullscreenClose: {
-    position: "absolute",
-    top: spacing.xl,
-    right: spacing.md,
-    zIndex: 2,
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "rgba(0,0,0,0.55)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
   recorderScreen: {
     flex: 1,
-    backgroundColor: "#f8fafc",
-    paddingHorizontal: spacing.md,
+    backgroundColor: colors.background,
     paddingTop: 40,
     paddingBottom: spacing.lg,
   },
   recorderHeader: {
     flexDirection: "row",
     justifyContent: "flex-end",
+    paddingHorizontal: spacing.md * 2,
     marginBottom: spacing.sm,
   },
   recorderTitleSection: {
     alignItems: "center",
-    paddingHorizontal: spacing.sm,
+    paddingHorizontal: spacing.md * 2,
   },
   recorderTitle: {
-    color: colors.text,
-    fontSize: typography.subtitle + 2,
-    fontFamily: "OpenSans_700Bold",
+    color: "#000000",
+    fontSize: 30,
+    fontFamily: "Nunito_800ExtraBold",
     textAlign: "center",
   },
   recorderSubtitle: {
     marginTop: spacing.xs,
     color: colors.subtext,
     fontFamily: "OpenSans_400Regular",
-    fontSize: 13,
+    fontSize: typography.body,
     textAlign: "center",
   },
   recorderCloseButton: {
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: "#e2e8f0",
+    backgroundColor: colors.primary,
     alignItems: "center",
     justifyContent: "center",
   },
   waveformBox: {
     flex: 1,
     borderRadius: 16,
-    backgroundColor: "#111111",
+    backgroundColor: "#FFD11A",
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.md,
     justifyContent: "center",
     marginTop: spacing.md,
-    marginHorizontal: spacing.md,
+    marginHorizontal: spacing.md * 2,
+    overflow: "hidden",
   },
   waveformRow: {
     flexDirection: "row",
@@ -729,13 +828,14 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginTop: spacing.md,
     marginBottom: spacing.md,
-    marginHorizontal: spacing.md,
+    marginHorizontal: spacing.md * 2,
     color: colors.text,
-    fontFamily: "OpenSans_700Bold",
+    fontFamily: "Nunito_800ExtraBold",
     fontSize: 32,
   },
   recorderActions: {
     gap: spacing.sm,
-    marginHorizontal: spacing.md,
+    marginHorizontal: spacing.md * 2,
+    marginTop: spacing.md,
   },
 });

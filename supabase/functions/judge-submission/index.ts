@@ -1,4 +1,5 @@
 // @ts-ignore - `npm:` specifiers are valid in Supabase Edge (Deno) runtime.
+// v12 - fix btoa chunking 2026-04-13
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 declare const Deno: {
@@ -22,6 +23,7 @@ type TargetRow = {
   description: string | null;
   clue: string | null;
   reference_image_url: string | null;
+  reference_embedding: number[] | null;
 };
 
 const corsHeaders = {
@@ -30,50 +32,10 @@ const corsHeaders = {
 };
 
 type JudgeDecision = {
-  ai_result: "accepted" | "uncertain" | "rejected";
+  ai_result: "accepted" | "rejected";
   confidence_score: number;
   judge_reason: string;
 };
-
-type OpenAIResponse = {
-  output_text?: string;
-  output?: Array<{
-    content?: Array<{ type?: string; text?: string }>;
-  }>;
-};
-
-function parseJudgeJSON(input: string): JudgeDecision | null {
-  try {
-    const parsed = JSON.parse(input);
-    if (!parsed || typeof parsed !== "object") return null;
-    const aiResult = (parsed as Record<string, unknown>).ai_result;
-    const confidenceScore = (parsed as Record<string, unknown>).confidence_score;
-    const judgeReason = (parsed as Record<string, unknown>).judge_reason;
-
-    if (
-      (aiResult === "accepted" || aiResult === "uncertain" || aiResult === "rejected") &&
-      typeof confidenceScore === "number" &&
-      typeof judgeReason === "string"
-    ) {
-      return {
-        ai_result: aiResult,
-        confidence_score: Math.min(0.999, Math.max(0, confidenceScore)),
-        judge_reason: judgeReason.slice(0, 500),
-      };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function fallbackJudge(targetName: string): JudgeDecision {
-  return {
-    ai_result: "accepted",
-    confidence_score: 0.86,
-    judge_reason: `Fallback accepted "${targetName}" (AI judge unavailable).`,
-  };
-}
 
 async function getSignedObjectUrl(
   supabase: ReturnType<typeof createClient>,
@@ -82,87 +44,87 @@ async function getSignedObjectUrl(
 ) {
   if (!objectPath) return null;
   const { data, error } = await supabase.storage.from(bucket).createSignedUrl(objectPath, 300);
-  if (error || !data?.signedUrl) return null;
+  if (error || !data?.signedUrl) {
+    console.error(`getSignedObjectUrl error for ${bucket}/${objectPath}: ${error?.message}`);
+    return null;
+  }
   return data.signedUrl;
 }
 
-async function judgeWithOpenAI(args: {
-  apiKey: string;
-  model: string;
-  target: TargetRow;
-  submissionImageUrl: string;
-  referenceImageUrl: string | null;
-}): Promise<JudgeDecision | null> {
-  const prompt = [
-    "You are judging a scavenger hunt submission.",
-    "Decide if the submitted image matches the target described by the host.",
-    "Use the host reference image as the primary visual anchor when provided.",
-    "Be tolerant to angle, lighting, distance, background clutter, and partial occlusion differences.",
-    "Return ONLY valid JSON in this exact shape:",
-    '{"ai_result":"accepted|rejected","confidence_score":0.0,"judge_reason":"short reason"}',
-    "Rules:",
-    "- accepted: likely same requested target/object as reference or target",
-    "- rejected: only when clearly a different object/target than requested",
-    "- never accept when the main object appears to be a different category/object than the target",
-    "- confidence_score must be a number between 0 and 1",
-    "- judge_reason max 2 short sentences",
-    "",
-    `Target name: ${args.target.name}`,
-    `Target description: ${args.target.description ?? "None provided"}`,
-    `Target clue: ${args.target.clue ?? "None provided"}`,
-  ].join("\n");
+const CLIP_THRESHOLD = 0.75;
 
-  const content: Array<Record<string, unknown>> = [
-    { type: "input_text", text: prompt },
-    { type: "input_image", image_url: args.submissionImageUrl },
-  ];
-  if (args.referenceImageUrl) {
-    content.push({ type: "input_image", image_url: args.referenceImageUrl });
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
-
-  const response = await fetch("https://api.openai.com/v1/responses", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${args.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: args.model,
-      input: [{ role: "user", content }],
-      temperature: 0.2,
-      max_output_tokens: 250,
-    }),
-  });
-
-  if (!response.ok) {
-    return null;
-  }
-
-  const payload = (await response.json()) as OpenAIResponse;
-  const outputText =
-    payload.output_text ??
-    payload.output?.flatMap((outputChunk) => outputChunk.content ?? []).map((part) => part.text ?? "").join("\n") ??
-    "";
-
-  const direct = parseJudgeJSON(outputText.trim());
-  if (direct) return direct;
-
-  const match = outputText.match(/\{[\s\S]*\}/);
-  if (!match) return null;
-  return parseJudgeJSON(match[0]);
+  return btoa(binary);
 }
 
-function softenDecision(decision: JudgeDecision): JudgeDecision {
-  // Reject only on extremely high-confidence mismatch.
-  if (decision.ai_result === "rejected" && decision.confidence_score < 0.97) {
-    return {
-      ai_result: "accepted",
-      confidence_score: decision.confidence_score,
-      judge_reason: "Accepted with lenient matching; mismatch not definitive.",
-    };
+async function clipCompareWithEmbeddingB64(
+  serviceUrl: string,
+  serviceKey: string,
+  referenceEmbedding: number[],
+  submissionImageBytes: Uint8Array,
+): Promise<number | null> {
+  try {
+    const b64 = uint8ToBase64(submissionImageBytes);
+    const response = await fetch(`${serviceUrl}/compare-with-embedding-b64`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${serviceKey}` },
+      body: JSON.stringify({ reference_embedding: referenceEmbedding, submission_b64: b64 }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!response.ok) {
+      console.error(`CLIP /compare-with-embedding-b64 error: ${response.status}`);
+      return null;
+    }
+    const { similarity } = await response.json() as { similarity: number };
+    return similarity;
+  } catch (err) {
+    console.error(`CLIP /compare-with-embedding-b64 error: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
   }
+}
 
-  return decision;
+async function clipCompare(
+  serviceUrl: string,
+  serviceKey: string,
+  referenceImageUrl: string,
+  submissionImageUrl: string,
+): Promise<{ similarity: number; referenceEmbedding: number[] | null } | null> {
+  try {
+    const response = await fetch(`${serviceUrl}/compare`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${serviceKey}` },
+      body: JSON.stringify({ reference_url: referenceImageUrl, submission_url: submissionImageUrl }),
+      signal: AbortSignal.timeout(55000),
+    });
+    if (!response.ok) {
+      const body = await response.text();
+      console.error(`CLIP /compare error: ${response.status} ${body.slice(0, 200)}`);
+      return null;
+    }
+    const json = await response.json() as { similarity: number; reference_embedding?: number[] };
+    return { similarity: json.similarity, referenceEmbedding: json.reference_embedding ?? null };
+  } catch (err) {
+    console.error(`CLIP /compare fetch error: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
+function decisionFromSimilarity(similarity: number, targetName: string): JudgeDecision {
+  const accepted = similarity >= CLIP_THRESHOLD;
+  console.log(`CLIP similarity: ${similarity.toFixed(4)}, threshold: ${CLIP_THRESHOLD}, result: ${accepted ? "accepted" : "rejected"}`);
+  return {
+    ai_result: accepted ? "accepted" : "rejected",
+    confidence_score: Math.min(0.999, similarity),
+    judge_reason: accepted
+      ? `Visual match confirmed (similarity ${similarity.toFixed(2)}).`
+      : `Photo does not closely match "${targetName}" (similarity ${similarity.toFixed(2)}).`,
+  };
 }
 
 Deno.serve(async (req) => {
@@ -193,7 +155,7 @@ Deno.serve(async (req) => {
 
     const { data: target, error: targetError } = await supabase
       .from("targets")
-      .select("id, name, description, clue, reference_image_url")
+      .select("id, name, description, clue, reference_image_url, reference_embedding")
       .eq("id", submission.target_id)
       .single<TargetRow>();
     if (targetError || !target) throw targetError ?? new Error("Target not found");
@@ -206,63 +168,83 @@ Deno.serve(async (req) => {
       .eq("player_id", submission.player_id)
       .maybeSingle<{ id: string }>();
 
-    const openAIKey = Deno.env.get("OPENAI_API_KEY") ?? "";
-    const openAIModel = Deno.env.get("OPENAI_JUDGE_MODEL") ?? "gpt-4.1-mini";
-
     const submissionImageUrl = await getSignedObjectUrl(
       supabase,
       "player-submissions",
       submission.submission_image_url,
     );
-    const referenceImageUrl = await getSignedObjectUrl(
-      supabase,
-      "target-reference-images",
-      target.reference_image_url,
-    );
 
-    const heuristic = fallbackJudge(target.name);
-    const aiDecision =
-      openAIKey && submissionImageUrl
-        ? await judgeWithOpenAI({
-            apiKey: openAIKey,
-            model: openAIModel,
-            target,
-            submissionImageUrl,
-            referenceImageUrl,
-          })
-        : null;
+    const clipServiceUrl = Deno.env.get("CLIP_SERVICE_URL") ?? "";
+    const clipServiceKey = Deno.env.get("CLIP_SERVICE_KEY") ?? "";
 
-    const softened = aiDecision ? softenDecision(aiDecision) : heuristic;
-    let confidence = softened.confidence_score;
-    let aiResult = softened.ai_result;
-    let judgeReason = softened.judge_reason;
+    console.log(`clip=${!!clipServiceUrl} hasEmbedding=${!!(target.reference_embedding?.length)} sub=${!!submissionImageUrl}`);
+
+    let similarity: number | null = null;
+
+    if (clipServiceUrl && submissionImageUrl) {
+      if (target.reference_embedding && target.reference_embedding.length > 0) {
+        // Fast path: download submission image here (same DC as storage) and send as b64.
+        // Eliminates the cross-region download by the CLIP server.
+        console.log("Using cached reference embedding — downloading image locally");
+        const { data: imgBlob, error: imgError } = await supabase.storage
+          .from("player-submissions")
+          .download(submission.submission_image_url);
+        if (imgError || !imgBlob) {
+          console.error(`Image download error: ${imgError?.message}`);
+        } else {
+          const imgBytes = new Uint8Array(await imgBlob.arrayBuffer());
+          similarity = await clipCompareWithEmbeddingB64(
+            clipServiceUrl, clipServiceKey,
+            target.reference_embedding,
+            imgBytes,
+          );
+        }
+      } else {
+        // First submission for this target: use /compare (processes both images in parallel).
+        // The response includes the reference embedding which we store for future submissions.
+        const referenceImageUrl = await getSignedObjectUrl(
+          supabase, "target-reference-images", target.reference_image_url,
+        );
+
+        if (referenceImageUrl) {
+          console.log("First submission — calling /compare and caching reference embedding");
+          const result = await clipCompare(clipServiceUrl, clipServiceKey, referenceImageUrl, submissionImageUrl);
+          if (result) {
+            similarity = result.similarity;
+            if (result.referenceEmbedding) {
+              void supabase.from("targets").update({ reference_embedding: result.referenceEmbedding }).eq("id", target.id);
+            }
+          }
+        } else {
+          console.log("No reference image URL available");
+        }
+      }
+    }
+
+    console.log(`similarity: ${similarity}`);
+
+    // Fall back to accepting when CLIP is unavailable so players aren't stuck.
+    const decision: JudgeDecision = similarity !== null
+      ? decisionFromSimilarity(similarity, target.name)
+      : {
+          ai_result: "accepted",
+          confidence_score: 0.5,
+          judge_reason: `Visual check unavailable — submission accepted for "${target.name}".`,
+        };
+
+    let confidence = decision.confidence_score;
+    let aiResult = decision.ai_result;
+    let judgeReason = decision.judge_reason;
     let acceptedClaimCreated = false;
     let pointsAwarded = 0;
-
-    if (aiResult === "uncertain") {
-      aiResult = confidence >= 0.4 ? "accepted" : "rejected";
-      judgeReason =
-        aiResult === "accepted"
-          ? `Likely same target accepted for "${target.name}".`
-          : `Could not confidently verify this as "${target.name}".`;
-    }
 
     if (existingClaim) {
       aiResult = "accepted";
       confidence = Math.max(confidence, 0.85);
       judgeReason = `You already found "${target.name}". Find a new target to increase your score.`;
-    } else if (!aiDecision) {
-      // When AI is unavailable, default to accepted to avoid false negatives.
-      aiResult = "accepted";
-      confidence = Math.max(confidence, 0.86);
-      judgeReason = `Matched target "${target.name}" in fallback mode (AI unavailable).`;
     }
 
     if (!existingClaim && aiResult === "accepted") {
-      if (!aiDecision) {
-        judgeReason = `Matched target "${target.name}" with strong confidence.`;
-      }
-
       const { error: claimError } = await supabase.from("target_claims").insert({
         hunt_id: submission.hunt_id,
         target_id: submission.target_id,
@@ -276,10 +258,6 @@ Deno.serve(async (req) => {
         aiResult = "accepted";
         judgeReason = `You already found "${target.name}". Find a new target to increase your score.`;
         pointsAwarded = 0;
-      }
-    } else if (aiResult === "rejected") {
-      if (!aiDecision) {
-        judgeReason = `Could not verify this photo as "${target.name}". Try another angle.`;
       }
     }
 
@@ -354,10 +332,9 @@ Deno.serve(async (req) => {
       { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   } catch (error) {
+    console.error(`Unexpected error: ${error instanceof Error ? error.message : String(error)}`);
     return new Response(
-      JSON.stringify({
-        error: error instanceof Error ? error.message : "Unexpected error",
-      }),
+      JSON.stringify({ error: error instanceof Error ? error.message : "Unexpected error" }),
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }

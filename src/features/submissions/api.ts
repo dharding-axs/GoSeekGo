@@ -24,121 +24,30 @@ async function judgeSubmission(submissionId: string): Promise<JudgedSubmissionRe
     body: { submission_id: submissionId },
   });
 
-  if (error) return null;
+  if (error) {
+    console.error("judge-submission error:", error);
+    return null;
+  }
+  console.log("judge-submission result:", JSON.stringify(data));
   return (data ?? null) as JudgedSubmissionResult | null;
 }
 
-async function fallbackJudge(submission: Submission): Promise<JudgedSubmissionResult> {
-  const confidence = 0.86;
 
-  const { data: target, error: targetError } = await supabase
-    .from("targets")
-    .select("name")
-    .eq("id", submission.target_id)
-    .single<{ name: string }>();
-  if (targetError) throw targetError;
-
-  const { data: existingClaim } = await supabase
-    .from("target_claims")
-    .select("id")
-    .eq("hunt_id", submission.hunt_id)
-    .eq("target_id", submission.target_id)
-    .eq("player_id", submission.player_id)
-    .maybeSingle<{ id: string }>();
-
-  let aiResult: JudgedSubmissionResult["ai_result"] = "accepted";
-  let judgeReason = `Matched target "${target.name}" in fallback mode (AI unavailable).`;
-  let acceptedClaimCreated = false;
-  let pointsAwarded = 0;
-
-  if (existingClaim) {
-    aiResult = "accepted";
-    judgeReason = `You already found "${target.name}". Find a new target to increase your score.`;
-  } else {
-    const { error: claimError } = await supabase.from("target_claims").insert({
-      hunt_id: submission.hunt_id,
-      target_id: submission.target_id,
-      player_id: submission.player_id,
-      submission_id: submission.id,
-    });
-
-    if (!claimError) {
-      acceptedClaimCreated = true;
-      pointsAwarded = 1;
-      judgeReason = `Matched target "${target.name}" with strong confidence.`;
-    } else {
-      aiResult = "accepted";
-      judgeReason = `You already found "${target.name}". Find a new target to increase your score.`;
-    }
-  }
-
-  const { error: submissionUpdateError } = await supabase
+export async function listAcceptedSubmissions(huntId: string, playerId: string): Promise<Record<string, JudgedSubmissionResult["ai_result"]>> {
+  const { data, error } = await supabase
     .from("submissions")
-    .update({
-      ai_result: aiResult,
-      confidence_score: Number(confidence.toFixed(3)),
-      judge_reason: judgeReason,
-    })
-    .eq("id", submission.id);
-  if (submissionUpdateError) throw submissionUpdateError;
+    .select("target_id, ai_result")
+    .eq("hunt_id", huntId)
+    .eq("player_id", playerId)
+    .eq("ai_result", "accepted");
 
-  if (acceptedClaimCreated && pointsAwarded > 0) {
-    const { data: scoreRow, error: scoreReadError } = await supabase
-      .from("scores")
-      .select("id, points_total, items_found_count")
-      .eq("hunt_id", submission.hunt_id)
-      .eq("player_id", submission.player_id)
-      .maybeSingle<{ id: string; points_total: number; items_found_count: number }>();
-    if (scoreReadError) throw scoreReadError;
+  if (error) throw error;
 
-    if (scoreRow) {
-      const { error: scoreUpdateError } = await supabase
-        .from("scores")
-        .update({
-          points_total: scoreRow.points_total + pointsAwarded,
-          items_found_count: scoreRow.items_found_count + 1,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", scoreRow.id);
-      if (scoreUpdateError) throw scoreUpdateError;
-    } else {
-      const { error: scoreInsertError } = await supabase.from("scores").insert({
-        hunt_id: submission.hunt_id,
-        player_id: submission.player_id,
-        points_total: pointsAwarded,
-        items_found_count: 1,
-      });
-      if (scoreInsertError) throw scoreInsertError;
-    }
+  const result: Record<string, JudgedSubmissionResult["ai_result"]> = {};
+  for (const row of (data ?? []) as { target_id: string; ai_result: JudgedSubmissionResult["ai_result"] }[]) {
+    result[row.target_id] = row.ai_result;
   }
-
-  await supabase.from("activity_events").insert({
-    hunt_id: submission.hunt_id,
-    player_id: submission.player_id,
-    submission_id: submission.id,
-    target_id: submission.target_id,
-    event_type: "submission_judged",
-    event_text:
-      aiResult === "accepted"
-        ? pointsAwarded > 0
-          ? "Claim accepted! +1 target found"
-          : `Already found "${target.name}". No additional score awarded.`
-        : "Submission rejected.",
-    metadata: {
-      ai_result: aiResult,
-      confidence_score: Number(confidence.toFixed(3)),
-      points_awarded: pointsAwarded,
-    },
-  });
-
-  return {
-    submission_id: submission.id,
-    ai_result: aiResult,
-    confidence_score: Number(confidence.toFixed(3)),
-    judge_reason: judgeReason,
-    accepted_claim_created: acceptedClaimCreated,
-    points_awarded: pointsAwarded,
-  };
+  return result;
 }
 
 export async function createSubmission(input: CreateSubmissionInput): Promise<CreateSubmissionOutput> {
@@ -171,9 +80,6 @@ export async function createSubmission(input: CreateSubmissionInput): Promise<Cr
   });
   if (activityError) throw activityError;
 
-  let judged = await judgeSubmission(data.id);
-  if (!judged) {
-    judged = await fallbackJudge(data);
-  }
+  const judged = await judgeSubmission(data.id);
   return { submission: data, judged };
 }

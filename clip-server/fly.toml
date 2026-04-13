@@ -1,0 +1,23 @@
+# Replace "goseekgo-clip" with your chosen app name (must be globally unique on Fly.io)
+app = "goseekgo-clip"
+primary_region = "ord"
+
+[build]
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = true
+  auto_start_machines = true
+  # Keep one machine warm to avoid cold start timeouts
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    hard_limit = 10
+    soft_limit = 5
+
+[[vm]]
+  memory = "1gb"
+  cpu_kind = "shared"
+  cpus = 1

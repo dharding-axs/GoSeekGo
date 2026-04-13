@@ -35,7 +35,7 @@ export function HeaderTitleTabs() {
 const styles = StyleSheet.create({
   wrap: {
     flexDirection: "row",
-    backgroundColor: "#ededee",
+    backgroundColor: "rgba(255,255,255,0.15)",
     borderRadius: 999,
     padding: 3,
     gap: 4,
@@ -46,14 +46,14 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   tabActive: {
-    backgroundColor: "#111111",
+    backgroundColor: "#ffffff",
   },
   tabText: {
-    color: colors.subtext,
+    color: "rgba(255,255,255,0.7)",
     fontWeight: "600",
     fontSize: 13,
   },
   tabTextActive: {
-    color: "#ffffff",
+    color: "#4C1D95",
   },
 });

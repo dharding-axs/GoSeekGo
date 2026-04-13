@@ -112,6 +112,12 @@ export async function createTarget(input: CreateTargetInput): Promise<Target> {
 
   if (error) throw error;
   if (!data) throw new Error("Target insert returned no data");
+
+  // Pre-compute reference embedding in background so player submissions use the fast path.
+  if (data.reference_image_url) {
+    void supabase.functions.invoke("embed-target-reference", { body: { target_id: data.id } });
+  }
+
   return data;
 }
 

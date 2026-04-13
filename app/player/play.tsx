@@ -1,17 +1,19 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Audio } from "expo-av";
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
 import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useRef, useState } from "react";
 import { Animated, Alert, Image, Modal, NativeScrollEvent, NativeSyntheticEvent, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import { createSubmission } from "@/features/submissions/api";
+import { createSubmission, listAcceptedSubmissions } from "@/features/submissions/api";
 import { JudgedSubmissionResult } from "@/features/submissions/types";
 import { getLeaderboard, subscribeLeaderboard } from "@/features/leaderboard/api";
 import { LeaderboardEntry } from "@/features/leaderboard/types";
 import { listTargets, subscribeTargets } from "@/features/targets/api";
 import { Target } from "@/features/targets/types";
 import { Button } from "@/components/common/Button";
+import { Card } from "@/components/common/Card";
 import { Screen } from "@/components/common/Screen";
 import { colors, spacing, typography } from "@/theme";
 import { getErrorMessage } from "@/utils/error";
@@ -30,9 +32,10 @@ export default function HuntPlayScreen() {
   const playerId = params.playerId ?? "";
   const huntName = Array.isArray(params.huntName) ? (params.huntName[0] ?? "Unknown Game") : (params.huntName ?? "Unknown Game");
   const { width } = useWindowDimensions();
-  const carouselItemWidth = Math.round(width * 0.75);
-  const carouselSnapInterval = carouselItemWidth + spacing.sm;
-  const carouselSideInset = Math.max(0, Math.round((width - carouselItemWidth) / 2));
+  const insets = useSafeAreaInsets();
+  const carouselGap = spacing.sm * 2;
+  const carouselItemWidth = Math.min(Math.round(width * 0.75), width - spacing.md * 2 - carouselGap - spacing.md);
+  const carouselSnapInterval = carouselItemWidth + carouselGap;
 
   const [targets, setTargets] = useState<Target[]>([]);
   const [selectedTargetId, setSelectedTargetId] = useState<string>("");
@@ -53,10 +56,13 @@ export default function HuntPlayScreen() {
   const closestDistanceFtRef = useRef<number>(Infinity);
   const activeTargetRef = useRef<Target | null>(null);
   const imageOpacity = useRef(new Animated.Value(1)).current;
-  const carouselSnapOffsets = targets.map((_, index) => {
-    if (index === 0) return 0;
-    return Math.max(0, index * carouselSnapInterval - carouselSideInset);
-  });
+  const carouselRef = useRef<ScrollView>(null);
+  const [bannerMessage, setBannerMessage] = useState<{ text: string; isSuccess: boolean } | null>(null);
+  const bannerTranslateY = useRef(new Animated.Value(-80)).current;
+  const timerPulseAnim = useRef(new Animated.Value(1)).current;
+  const checkScaleAnim = useRef(new Animated.Value(0)).current;
+  const [lastAcceptedId, setLastAcceptedId] = useState<string | null>(null);
+  const carouselSnapOffsets = targets.map((_, index) => index * carouselSnapInterval);
 
   const timerLimitSeconds = Number(normalizeParam(params.timerLimitSeconds));
   const huntCreatedAt = normalizeParam(params.huntCreatedAt);
@@ -73,6 +79,15 @@ export default function HuntPlayScreen() {
   }, [huntId]);
 
   useEffect(() => {
+    if (!huntId || !playerId) return;
+    void listAcceptedSubmissions(huntId, playerId).then((accepted) => {
+      setStatusByTargetId((prev) => ({ ...accepted, ...prev }));
+    }).catch(() => {
+      // Non-critical: fall back to in-session state only.
+    });
+  }, [huntId, playerId]);
+
+  useEffect(() => {
     if (!huntId) return;
     void refreshLeaderboard();
     const unsubscribe = subscribeLeaderboard(huntId, () => {
@@ -80,6 +95,7 @@ export default function HuntPlayScreen() {
     });
     return () => unsubscribe();
   }, [huntId]);
+
 
   useEffect(() => {
     if (!Number.isFinite(timerLimitSeconds) || timerLimitSeconds <= 0) return;
@@ -214,7 +230,7 @@ export default function HuntPlayScreen() {
       Alert.alert("Permission required", "Allow camera access to capture finds.");
       return;
     }
-    const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.8 });
+    const result = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.2 });
     if (result.canceled || result.assets.length === 0) return;
     setImageUri(result.assets[0].uri);
   };
@@ -245,18 +261,19 @@ export default function HuntPlayScreen() {
         targetId,
         imageUri,
       });
-      if (result.judged) {
-        setStatusByTargetId((prev) => ({ ...prev, [targetId]: result.judged?.ai_result ?? "rejected" }));
-      }
+      const aiResult = result.judged?.ai_result ?? "rejected";
+      setStatusByTargetId((prev) => ({ ...prev, [targetId]: aiResult }));
       setImageUri(null);
-      if (result.judged) {
-        Alert.alert(
-          "Judged!",
-          `${result.judged.ai_result.toUpperCase()} • ${result.judged.judge_reason}`,
-        );
-      } else {
-        Alert.alert("Submitted!", "Photo uploaded. Judging is temporarily unavailable.");
+      if (aiResult === "accepted") {
+        const nextIndex = Math.min(currentIndex + 1, targets.length - 1);
+        if (nextIndex !== currentIndex) {
+          const nextOffset = nextIndex * carouselSnapInterval;
+          carouselRef.current?.scrollTo({ x: nextOffset, animated: true });
+          setCurrentIndex(nextIndex);
+          setSelectedTargetId(targets[nextIndex]?.id ?? "");
+        }
       }
+      showBanner(aiResult === "accepted");
     } catch (error) {
       Alert.alert("Submission failed", getErrorMessage(error));
     } finally {
@@ -340,6 +357,7 @@ export default function HuntPlayScreen() {
     }
   };
 
+
   const activeTarget = targets[currentIndex] ?? null;
   const activeTargetStatus = activeTarget ? statusByTargetId[activeTarget.id] : undefined;
   const foundCount = Object.values(statusByTargetId).filter((status) => status === "accepted").length;
@@ -366,6 +384,49 @@ export default function HuntPlayScreen() {
   const showTimer = frozenRemainingSeconds != null;
 
   useEffect(() => {
+    if (frozenRemainingSeconds == null || frozenRemainingSeconds > 60) {
+      timerPulseAnim.setValue(1);
+      return;
+    }
+    const pulse = Animated.loop(
+      Animated.sequence([
+        Animated.timing(timerPulseAnim, { toValue: 1.15, duration: 350, useNativeDriver: true }),
+        Animated.timing(timerPulseAnim, { toValue: 1, duration: 350, useNativeDriver: true }),
+      ])
+    );
+    pulse.start();
+    return () => pulse.stop();
+  }, [frozenRemainingSeconds != null && frozenRemainingSeconds <= 60]);
+
+  useEffect(() => {
+    const justAccepted = Object.entries(statusByTargetId).find(
+      ([id, status]) => status === "accepted" && id !== lastAcceptedId
+    );
+    if (!justAccepted) return;
+    const [id] = justAccepted;
+    setLastAcceptedId(id);
+    checkScaleAnim.setValue(0);
+    Animated.spring(checkScaleAnim, { toValue: 1, useNativeDriver: true, damping: 12, stiffness: 180 }).start();
+  }, [statusByTargetId]);
+
+  const myRankIndex = leaderboard.findIndex((e) => e.player_id === playerId);
+  const myRank = myRankIndex >= 0 ? myRankIndex + 1 : null;
+
+  const showBanner = (isSuccess: boolean) => {
+    const successPhrases = ["Nailed it!", "Bullseye!", "Nice find!"];
+    const rejectPhrases = ["Try again!", "Almost there...", "Different angle?"];
+    const phrases = isSuccess ? successPhrases : rejectPhrases;
+    const text = phrases[Math.floor(Math.random() * phrases.length)] ?? phrases[0]!;
+    setBannerMessage({ text, isSuccess });
+    bannerTranslateY.setValue(-80);
+    Animated.sequence([
+      Animated.timing(bannerTranslateY, { toValue: 0, duration: 250, useNativeDriver: true }),
+      Animated.delay(1800),
+      Animated.timing(bannerTranslateY, { toValue: -80, duration: 250, useNativeDriver: true }),
+    ]).start(() => setBannerMessage(null));
+  };
+
+  useEffect(() => {
     if (!gameHasWinner) return;
     if (hasCompletedAllTargets && completionElapsedSeconds == null) {
       setCompletionElapsedSeconds(liveElapsedSeconds);
@@ -375,35 +436,44 @@ export default function HuntPlayScreen() {
   }, [gameHasWinner, hasCompletedAllTargets, completionElapsedSeconds, liveElapsedSeconds]);
 
   return (
-    <Screen gradientColors={["#000000", "#6d28d9"]}>
-      <ScrollView style={styles.scroll}>
-        <View style={styles.titleRow}>
-          <View style={styles.titleWrap}>
-            <Text style={styles.title}>{huntName}</Text>
-            <Text style={styles.playerInTitle}>Player: {params.displayName ?? "Unknown Player"}</Text>
-          </View>
-        </View>
+    <Screen>
+      <ScrollView style={styles.scroll} contentContainerStyle={{ paddingBottom: 72 + (insets.bottom || 0) }}>
+        <Text style={styles.title}>{huntName}</Text>
         <View style={styles.contentWrap}>
-          {showTimer ? (
-            <View style={styles.timerCard}>
-              <Ionicons name="time-outline" size={16} color={colors.text} />
-              <Text style={styles.timerText}>Timer: {formatDuration(frozenRemainingSeconds)}</Text>
+          <View style={styles.chipsRow}>
+            <Text style={styles.playerNameInBar}>Player: {params.displayName ?? "Unknown Player"}</Text>
+            <View style={styles.chipsInner}>
+              {showTimer ? (
+                <Animated.View style={[styles.chip, frozenRemainingSeconds != null && frozenRemainingSeconds <= 60 ? styles.chipDanger : styles.chipDefault, { transform: [{ scale: timerPulseAnim }] }]}>
+                  <Ionicons name="time-outline" size={13} color="#000000" />
+                  <Text style={[styles.chipText, frozenRemainingSeconds != null && frozenRemainingSeconds <= 60 ? styles.chipTextDanger : null]}>{formatDuration(frozenRemainingSeconds)}</Text>
+                </Animated.View>
+              ) : null}
+              <View style={styles.chip}>
+                <Ionicons name="locate-outline" size={13} color="#000000" />
+                <Text style={[styles.chipText, styles.chipTextDark]}>{foundCount} of {targets.length}</Text>
+              </View>
+              {myRank != null ? (
+                <View style={styles.chip}>
+                  <Text style={[styles.chipText, styles.chipTextDark]}>#{myRank} of {leaderboard.length} Rank</Text>
+                </View>
+              ) : null}
             </View>
-          ) : null}
-          <Text style={styles.sectionTitle}>Find these targets ({foundCount} of {targets.length})</Text>
+          </View>
           {targets.length === 0 ? <Text style={styles.empty}>No active targets yet. Ask host to add targets.</Text> : null}
           {targets.length > 0 ? (
             <>
               <ScrollView
+                ref={carouselRef}
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 snapToOffsets={carouselSnapOffsets}
                 decelerationRate="fast"
-                contentContainerStyle={[styles.carouselContent, { paddingRight: carouselSideInset }]}
+                contentContainerStyle={[styles.carouselContent, { paddingLeft: spacing.md * 2, paddingRight: spacing.md * 2 }]}
                 onMomentumScrollEnd={onCarouselScrollEnd}
                 style={styles.carousel}
               >
-                {targets.map((target) => (
+                {targets.filter((t) => statusByTargetId[t.id] !== "accepted").map((target) => (
                   <View key={target.id} style={[styles.carouselSlide, { width: carouselItemWidth }]}>
                     {(() => {
                       const isAccepted = statusByTargetId[target.id] === "accepted";
@@ -413,7 +483,6 @@ export default function HuntPlayScreen() {
                       style={[
                         styles.targetCard,
                         isAccepted ? styles.targetCardAccepted : null,
-                        isSelected && !isAccepted ? styles.targetCardActive : null,
                       ]}
                       onPress={() => setSelectedTargetId(target.id)}
                     >
@@ -430,11 +499,11 @@ export default function HuntPlayScreen() {
                           ) : (
                             <>
                               <View style={styles.targetPopoutBadge}>
-                                <Ionicons name="expand-outline" size={16} color="#111111" />
+                                <Ionicons name="expand-outline" size={16} color="#EC4899" />
                               </View>
                               {target.reference_latitude != null ? (
                                 <View style={styles.geoActiveBadge}>
-                                  <Ionicons name="location" size={12} color="#6d28d9" />
+                                  <Ionicons name="location" size={12} color="#EC4899" />
                                 </View>
                               ) : null}
                             </>
@@ -445,37 +514,40 @@ export default function HuntPlayScreen() {
                           <Text style={styles.targetImageFallbackText}>No photo</Text>
                         </View>
                       )}
-                      <Text style={[styles.targetName, selectedTargetId === target.id ? styles.targetNameActive : null]}>{target.name}</Text>
-                      {selectedTargetId === target.id && imageUri ? <Image source={{ uri: imageUri }} style={styles.proofPreview} /> : null}
-                      {statusByTargetId[target.id] === "accepted" ? (
-                        <View style={styles.completedStateWrap}>
-                          <View style={styles.completedCheckCircle}>
-                            <Ionicons name="checkmark" size={28} color="#ffffff" />
+                      <View style={styles.targetCardContent}>
+                        <Text style={styles.targetName}>{target.name}</Text>
+                        {selectedTargetId === target.id && imageUri ? <Image source={{ uri: imageUri }} style={styles.proofPreview} /> : null}
+                        {statusByTargetId[target.id] === "accepted" ? (
+                          <View style={styles.completedStateWrap}>
+                            <Animated.View style={[styles.completedCheckCircle, target.id === lastAcceptedId ? { transform: [{ scale: checkScaleAnim }] } : null]}>
+                              <Ionicons name="checkmark" size={28} color="#000000" />
+                            </Animated.View>
                           </View>
-                        </View>
-                      ) : (
-                        <View style={styles.targetActions}>
-                          <Button
-                            label="Take photo as proof"
-                            onPress={() => void onTakePhoto(target.id)}
-                            leftIcon={<Ionicons name="camera-outline" size={18} color="#ffffff" />}
-                          />
-                          {target.clue_audio_signed_url ? (
+                        ) : (
+                          <View style={styles.targetActions}>
                             <Button
-                              label={playingClueTargetId === target.id ? "Stop clue" : "Listen to clue"}
-                              onPress={() => void onToggleClueAudio(target)}
-                              leftIcon={<Ionicons name={playingClueTargetId === target.id ? "stop-circle-outline" : "play-circle-outline"} size={18} color="#ffffff" />}
+                              label="Snap Proof"
+                              onPress={() => void onTakePhoto(target.id)}
+                              tone="pink"
+                              leftIcon={<Ionicons name="camera-outline" size={18} color="#ffffff" />}
                             />
-                          ) : null}
-                          <Button
-                            label="Submit target"
-                            onPress={() => void onSubmit(target.id)}
-                            loading={submitting && selectedTargetId === target.id}
-                            disabled={submitting || selectedTargetId !== target.id || !imageUri}
-                            tone="purple"
-                          />
-                        </View>
-                      )}
+                            {target.clue_audio_signed_url ? (
+                              <Button
+                                label={playingClueTargetId === target.id ? "Stop clue" : "Listen to clue"}
+                                onPress={() => void onToggleClueAudio(target)}
+                                tone="pink"
+                                leftIcon={<Ionicons name={playingClueTargetId === target.id ? "stop-circle-outline" : "play-circle-outline"} size={18} color="#ffffff" />}
+                              />
+                            ) : null}
+                            <Button
+                              label="Submit"
+                              onPress={() => void onSubmit(target.id)}
+                              loading={submitting && selectedTargetId === target.id}
+                              disabled={submitting || selectedTargetId !== target.id || !imageUri}
+                            />
+                          </View>
+                        )}
+                      </View>
                     </Pressable>
                       );
                     })()}
@@ -483,27 +555,53 @@ export default function HuntPlayScreen() {
                 ))}
               </ScrollView>
               <View style={styles.dotsRow}>
-                {targets.map((target, index) => (
+                {targets.filter((t) => statusByTargetId[t.id] !== "accepted").map((target, index) => (
                   <View key={target.id} style={[styles.dot, index === currentIndex ? styles.dotActive : null]} />
                 ))}
               </View>
             </>
           ) : null}
-          <View style={styles.statusContainer}>
-            <View style={[styles.resultPill, pillStyle(statusToUiState(activeTargetStatus))]}>
-              <Text style={styles.resultTitle}>{statusTitle(activeTarget?.name, activeTargetStatus)}</Text>
-              <Text style={styles.resultReason}>{statusDescription(activeTargetStatus)}</Text>
+
+          {targets.some((t) => statusByTargetId[t.id] === "accepted") ? (
+            <View style={styles.approvedSection}>
+              <Text style={styles.approvedSectionTitle}>Approved targets ({targets.filter((t) => statusByTargetId[t.id] === "accepted").length})</Text>
+              {targets.filter((t) => statusByTargetId[t.id] === "accepted").map((target) => (
+                <Card key={target.id} plain>
+                  <View style={styles.approvedItemRow}>
+                    <View style={styles.approvedItemInfo}>
+                      <Text style={styles.approvedItemName}>{target.name}</Text>
+                      {target.clue ? <Text style={styles.approvedItemClue}>Clue: {target.clue}</Text> : null}
+                    </View>
+                    {target.reference_image_signed_url ? (
+                      <Pressable style={styles.approvedThumbWrap} onPress={() => setExpandedImageUri(target.reference_image_signed_url ?? null)} accessibilityRole="button" accessibilityLabel="Expand target photo">
+                        <Image source={{ uri: target.reference_image_signed_url }} style={styles.approvedThumb} />
+                        <View style={styles.approvedPopoutBadge}>
+                          <Ionicons name="expand-outline" size={14} color="#111111" />
+                        </View>
+                      </Pressable>
+                    ) : (
+                      <View style={styles.approvedThumbFallback}>
+                        <Text style={styles.approvedThumbFallbackText}>No photo</Text>
+                      </View>
+                    )}
+                  </View>
+                </Card>
+              ))}
             </View>
-          </View>
+          ) : null}
         </View>
       </ScrollView>
 
       <Modal visible={Boolean(expandedImageUri)} transparent animationType="fade" onRequestClose={() => setExpandedImageUri(null)}>
         <View style={styles.fullscreenOverlay}>
-          <Pressable style={styles.fullscreenClose} onPress={() => setExpandedImageUri(null)} accessibilityRole="button" accessibilityLabel="Close fullscreen photo">
-            <Ionicons name="close" size={24} color="#ffffff" />
-          </Pressable>
-          {expandedImageUri ? <Image source={{ uri: expandedImageUri }} style={styles.fullscreenImage} resizeMode="contain" /> : null}
+          <View style={styles.fullscreenHeader}>
+            <Pressable style={styles.fullscreenClose} onPress={() => setExpandedImageUri(null)} accessibilityRole="button" accessibilityLabel="Close fullscreen photo">
+              <Ionicons name="close" size={22} color="#ffffff" />
+            </Pressable>
+          </View>
+          <View style={styles.fullscreenImageWrap}>
+            {expandedImageUri ? <Image source={{ uri: expandedImageUri }} style={styles.fullscreenImage} resizeMode="contain" /> : null}
+          </View>
         </View>
       </Modal>
 
@@ -540,28 +638,44 @@ export default function HuntPlayScreen() {
         </View>
       </Modal>
 
+      {bannerMessage ? (
+        <Animated.View style={[styles.banner, bannerMessage.isSuccess ? styles.bannerSuccess : styles.bannerReject, { transform: [{ translateY: bannerTranslateY }] }]}>
+          <Text style={styles.bannerText}>{bannerMessage.text}</Text>
+        </Animated.View>
+      ) : null}
+
+      <View style={styles.bottomNav}>
+        <View style={styles.bottomNavInner}>
+          <View style={[styles.bottomNavItem, styles.bottomNavActive]}>
+            <Ionicons name="locate-outline" size={22} color="#ffffff" />
+            <Text style={[styles.bottomNavLabel, styles.bottomNavLabelActive]}>Game</Text>
+          </View>
+          <Pressable style={styles.bottomNavItem} onPress={() => Alert.alert("Map", "Coming soon!")}>
+            <Ionicons name="map-outline" size={22} color="rgba(255,255,255,0.6)" />
+            <Text style={styles.bottomNavLabel}>Map</Text>
+          </Pressable>
+          <Pressable style={styles.bottomNavItem} onPress={() => router.push({ pathname: "/player/leaderboard" as never, params: { huntId, huntName } as never })}>
+            <Ionicons name="trophy-outline" size={22} color="rgba(255,255,255,0.6)" />
+            <Text style={styles.bottomNavLabel}>Leaderboard</Text>
+          </Pressable>
+        </View>
+        <View style={{ height: insets.bottom, backgroundColor: "#000000" }} />
+      </View>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: { marginTop: -spacing.lg, marginHorizontal: -spacing.md },
-  contentWrap: { paddingHorizontal: spacing.md },
-  titleRow: {
-    flexDirection: "row",
-    alignItems: "stretch",
-    gap: spacing.sm,
-    marginBottom: spacing.sm,
-    backgroundColor: "#000000",
-    paddingLeft: spacing.md,
-    paddingRight: spacing.md,
-    paddingVertical: spacing.sm,
+  scroll: { marginHorizontal: -spacing.md },
+  contentWrap: { paddingHorizontal: spacing.md * 2 },
+  title: {
+    fontSize: 30,
+    color: "#000000",
+    fontFamily: "Nunito_800ExtraBold",
+    paddingTop: spacing.sm + spacing.sm / 2,
+    paddingBottom: spacing.sm / 2,
+    paddingHorizontal: spacing.md * 2,
   },
-  titleWrap: {
-    justifyContent: "center",
-  },
-  title: { fontSize: typography.title, color: "#ffffff", fontFamily: "OpenSans_700Bold" },
-  playerInTitle: { marginTop: spacing.xs / 2, color: "#ffffff", fontSize: typography.body, fontFamily: "OpenSans_400Regular" },
   timerCard: {
     flexDirection: "row",
     alignItems: "center",
@@ -581,44 +695,36 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
     fontSize: typography.subtitle,
     color: "#ffffff",
-    fontFamily: "OpenSans_700Bold",
+    fontFamily: "Nunito_800ExtraBold",
   },
-  carousel: { marginTop: spacing.xs },
+  carousel: { marginTop: spacing.xs, marginHorizontal: -spacing.md * 2 },
   carouselContent: { alignItems: "stretch" },
-  carouselSlide: { marginRight: spacing.sm },
+  carouselSlide: { marginRight: spacing.sm * 2 },
   targetCard: {
     width: "100%",
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.sm,
-    backgroundColor: "#fafafa",
-  },
-  targetCardActive: {
-    shadowColor: colors.shadow,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 10,
-    elevation: 5,
-  },
-  targetCardAccepted: { borderColor: "#86efac", backgroundColor: "#ecfdf5" },
-  targetImageWrap: {
-    borderRadius: 10,
+    borderRadius: 24,
+    backgroundColor: "#22D3EE",
     overflow: "hidden",
-    marginBottom: spacing.sm,
+  },
+  targetCardAccepted: { backgroundColor: colors.success },
+  targetCardContent: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.md,
+    gap: spacing.md,
+  },
+  targetImageWrap: {
+    overflow: "hidden",
   },
   targetImage: {
     width: "100%",
-    height: 120,
-    borderRadius: 10,
+    height: 140,
     backgroundColor: "#e5e7eb",
   },
   targetImageFallback: {
     width: "100%",
-    height: 120,
-    borderRadius: 10,
-    backgroundColor: "#e5e7eb",
-    marginBottom: spacing.sm,
+    height: 140,
+    backgroundColor: "#a5f3fc",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -635,7 +741,7 @@ const styles = StyleSheet.create({
   },
   proximityLabel: {
     fontSize: 20,
-    fontFamily: "OpenSans_700Bold",
+    fontFamily: "Nunito_800ExtraBold",
     color: "#ffffff",
     textShadowColor: "rgba(0,0,0,0.7)",
     textShadowOffset: { width: 0, height: 1 },
@@ -663,8 +769,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  targetName: { color: colors.text, fontWeight: "700", marginBottom: spacing.xs, fontSize: typography.body },
-  targetNameActive: { color: colors.text },
+  targetName: { color: "#000000", fontFamily: "Nunito_800ExtraBold", fontSize: 20 },
   targetClue: { color: colors.subtext, fontSize: 13, fontFamily: "OpenSans_400Regular" },
   proofPreview: {
     width: "100%",
@@ -673,13 +778,13 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
     backgroundColor: "#e5e7eb",
   },
-  targetActions: { marginTop: spacing.sm, gap: spacing.xs },
+  targetActions: { gap: spacing.xs },
   completedStateWrap: { marginTop: spacing.sm, alignItems: "center", justifyContent: "center" },
   completedCheckCircle: {
     width: 52,
     height: 52,
     borderRadius: 26,
-    backgroundColor: "#15803d",
+    backgroundColor: "#86efac",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -695,35 +800,42 @@ const styles = StyleSheet.create({
     padding: spacing.sm,
     borderWidth: 1,
   },
-  resultTitle: { color: colors.text, fontWeight: "700", marginBottom: spacing.xs },
+  resultTitle: { color: colors.text, fontFamily: "Nunito_800ExtraBold", marginBottom: spacing.xs },
   resultReason: { color: colors.subtext, fontSize: 13, fontFamily: "OpenSans_400Regular" },
   fullscreenOverlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.95)",
+    paddingTop: spacing.xl,
+  },
+  fullscreenHeader: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    paddingLeft: spacing.md * 2,
+    paddingRight: spacing.md * 2 - 10,
+    paddingTop: 30,
+    marginBottom: spacing.sm,
+    zIndex: 2,
+  },
+  fullscreenClose: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: "rgba(255,255,255,0.15)",
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xl,
+  },
+  fullscreenImageWrap: {
+    flex: 1,
+    justifyContent: "center",
+    transform: [{ translateY: -40 }],
   },
   fullscreenImage: {
     width: "100%",
     height: "100%",
   },
-  fullscreenClose: {
-    position: "absolute",
-    top: spacing.xl,
-    right: spacing.md,
-    zIndex: 2,
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "rgba(0,0,0,0.55)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
   overlayContainer: {
     flex: 1,
-    backgroundColor: "#ffffff",
+    backgroundColor: colors.background,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.lg,
     paddingBottom: spacing.xl,
@@ -736,7 +848,7 @@ const styles = StyleSheet.create({
   },
   overlayTitle: {
     fontSize: typography.title,
-    fontFamily: "OpenSans_700Bold",
+    fontFamily: "Nunito_800ExtraBold",
     color: colors.text,
     marginBottom: spacing.sm / 2,
     textAlign: "center",
@@ -751,7 +863,7 @@ const styles = StyleSheet.create({
   overlayLeaderboardTitle: {
     color: colors.text,
     fontSize: typography.subtitle,
-    fontFamily: "OpenSans_700Bold",
+    fontFamily: "Nunito_800ExtraBold",
     marginBottom: spacing.sm,
   },
   overlayLeaderboardList: {
@@ -772,6 +884,118 @@ const styles = StyleSheet.create({
   overlayLeaderboardText: { color: colors.text, fontSize: typography.body, fontWeight: "600" },
   overlayEmpty: { color: colors.subtext, fontSize: typography.body, paddingVertical: spacing.md },
   overlayActions: { marginTop: spacing.lg },
+  chipsRow: {
+    marginTop: spacing.xs,
+    marginBottom: spacing.sm,
+    paddingBottom: spacing.xs,
+  },
+  chipsInner: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: spacing.xs,
+    marginBottom: spacing.xs,
+  },
+  playerNameInBar: {
+    color: "#000000",
+    fontSize: typography.body,
+    fontFamily: "Nunito_800ExtraBold",
+    marginBottom: spacing.xs,
+  },
+  chip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderRadius: 999,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 5,
+    backgroundColor: "rgba(0,0,0,0.08)",
+  },
+  chipDefault: {},
+  chipDanger: { backgroundColor: "rgba(236,72,153,0.35)" },
+  chipText: { color: "#000000", fontSize: typography.small, fontWeight: "700" },
+  chipTextDanger: { color: "#000000" },
+  chipTextDark: { color: "#000000" },
+  progressRow: {
+    flexDirection: "row",
+    gap: 4,
+    marginBottom: spacing.sm,
+  },
+  progressSegment: {
+    flex: 1,
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: "rgba(124,58,237,0.18)",
+  },
+  progressSegmentFilled: { backgroundColor: colors.success },
+  banner: {
+    position: "absolute",
+    top: spacing.lg,
+    left: spacing.md,
+    right: spacing.md,
+    borderRadius: 16,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    alignItems: "center",
+    zIndex: 100,
+  },
+  bannerSuccess: { backgroundColor: colors.success },
+  bannerReject: { backgroundColor: colors.danger },
+  bannerText: { color: "#ffffff", fontSize: typography.body, fontWeight: "700" },
+  bottomNav: {
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: "#000000",
+    borderTopWidth: 1,
+    borderTopColor: "rgba(255,255,255,0.1)",
+  },
+  bottomNavInner: {
+    flexDirection: "row",
+    paddingVertical: spacing.sm,
+  },
+  bottomNavItem: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 3,
+  },
+  bottomNavActive: {},
+  bottomNavLabel: { color: "rgba(255,255,255,0.6)", fontSize: 11, fontWeight: "600" },
+  bottomNavLabelActive: { color: "#ffffff" },
+  approvedSection: { marginTop: spacing.lg },
+  approvedSectionTitle: {
+    marginBottom: spacing.sm,
+    color: colors.text,
+    fontSize: 20,
+    fontFamily: "Nunito_800ExtraBold",
+  },
+  approvedItemRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm },
+  approvedItemInfo: { flex: 1 },
+  approvedItemName: { color: colors.text, fontSize: typography.body, fontFamily: "Nunito_800ExtraBold", marginBottom: spacing.xs },
+  approvedItemClue: { color: colors.subtext, marginBottom: spacing.xs, fontFamily: "OpenSans_400Regular" },
+  approvedThumbWrap: { width: 64, height: 64, borderRadius: 999, overflow: "hidden" },
+  approvedThumb: { width: 64, height: 64, borderRadius: 999, backgroundColor: "#e5e7eb" },
+  approvedThumbFallback: {
+    width: 64,
+    height: 64,
+    borderRadius: 999,
+    backgroundColor: "#e5e7eb",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  approvedThumbFallbackText: { color: colors.subtext, fontSize: 11, fontWeight: "600" },
+  approvedPopoutBadge: {
+    position: "absolute",
+    top: 4,
+    right: 4,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: "rgba(255,255,255,0.9)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
 });
 
 function pillStyle(result: "accepted" | "try_again" | "not_submitted") {

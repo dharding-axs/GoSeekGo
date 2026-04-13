@@ -8,4 +8,5 @@ export type ActivityEvent = {
   event_text: string | null;
   metadata: Record<string, unknown>;
   created_at: string;
+  players: { display_name: string } | null;
 };

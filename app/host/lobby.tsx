@@ -1,9 +1,12 @@
 import { useLocalSearchParams } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { useEffect, useState } from "react";
-import { Alert, Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import { Alert, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { Button } from "@/components/common/Button";
 import { Card } from "@/components/common/Card";
 import { Screen } from "@/components/common/Screen";
+import { TextField } from "@/components/common/TextField";
 import { listActivityEvents, subscribeActivityEvents } from "@/features/activity/api";
 import { ActivityEvent } from "@/features/activity/types";
 import { colors, spacing, typography } from "@/theme";
@@ -51,88 +54,136 @@ export default function HostLobbyScreen() {
 
   return (
     <Screen>
-      <Text style={styles.title}>Game Details</Text>
-      <Card>
-        <Text style={styles.body}>Game: {params.huntName ?? "Unnamed Game"}</Text>
-        <Text style={styles.label}>Join code</Text>
-        <View style={styles.codeRow}>
-          <TextInput value={huntCode} editable={false} selectTextOnFocus style={styles.codeField} />
-        </View>
-        <View style={styles.actionsRow}>
-          <Pressable style={styles.actionButton} onPress={() => void onCopyCode()}>
-            <Text style={styles.copyButtonText}>Copy</Text>
-          </Pressable>
-          <Pressable style={styles.actionButton} onPress={() => void onShareCode()}>
-            <Text style={styles.copyButtonText}>Share</Text>
-          </Pressable>
-        </View>
-        <Text style={styles.note}>Share this code with the other players in the game.</Text>
-      </Card>
+      <ScrollView showsVerticalScrollIndicator={false} style={styles.scroll}>
+        <Text style={styles.title}>Game Details</Text>
+        <Text style={styles.subtitle}>Share <Text style={styles.subtitleBold}>join code</Text> with the other players before the game begins.</Text>
+        <View style={styles.contentWrap}>
+          <Card flat backgroundColor="#FFD11A">
+            <View style={styles.cardInner}>
+              <View>
+                <Text style={styles.fieldLabel}>Game</Text>
+                <TextField
+                  label="Game"
+                  value={params.huntName ?? "Unnamed Game"}
+                  editable={false}
+                />
+              </View>
+              <View>
+                <Text style={styles.fieldLabel}>Join code</Text>
+                <TextField
+                  label="Join code"
+                  value={huntCode}
+                  editable={false}
+                  selectTextOnFocus
+                  rightAccessory={
+                    <Pressable style={styles.copyIconButton} onPress={() => void onCopyCode()} accessibilityRole="button" accessibilityLabel="Copy join code">
+                      <Ionicons name="copy-outline" size={18} color="#ffffff" />
+                    </Pressable>
+                  }
+                />
+              </View>
+              <View style={styles.buttonWrap}>
+                <Button label="Share" tone="purple" onPress={() => void onShareCode()} />
+              </View>
+            </View>
+          </Card>
 
-      <Text style={styles.activityTitle}>Live Activity</Text>
-      {activity.length === 0 ? (
-        <Card>
-          <Text style={styles.body}>No activity yet.</Text>
-        </Card>
-      ) : null}
-      {activity.map((event) => (
-        <Card key={event.id}>
-          <Text style={styles.activityText}>{event.event_text ?? event.event_type}</Text>
-          <Text style={styles.activityMeta}>{new Date(event.created_at).toLocaleTimeString()}</Text>
-        </Card>
-      ))}
+          {activity.length > 0 && (
+            <>
+              <Text style={styles.activityTitle}>Live Activity</Text>
+              {activity.map((event) => (
+                <Card plain key={event.id}>
+                  <View style={styles.activityCardInner}>
+                    {event.players?.display_name ? (
+                      <Text style={styles.activityPlayerName}>{event.players.display_name}</Text>
+                    ) : null}
+                    <Text style={styles.activityText}>{event.event_text ?? event.event_type}</Text>
+                    <Text style={styles.activityMeta}>{new Date(event.created_at).toLocaleTimeString()}</Text>
+                  </View>
+                </Card>
+              ))}
+            </>
+          )}
+        </View>
+      </ScrollView>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
+  scroll: { marginHorizontal: -spacing.md },
+  contentWrap: { paddingHorizontal: spacing.md * 2, marginTop: spacing.sm * 2 },
   title: {
-    alignSelf: "stretch",
-    fontSize: typography.title,
-    fontFamily: "OpenSans_700Bold",
-    color: "#ffffff",
+    fontSize: 30,
+    fontFamily: "Nunito_800ExtraBold",
+    color: "#000000",
+    paddingTop: spacing.sm + spacing.sm / 2,
+    paddingBottom: spacing.sm / 2,
+    paddingHorizontal: spacing.md * 2,
+  },
+  subtitle: {
+    paddingHorizontal: spacing.md * 2,
+    fontSize: typography.body,
+    color: colors.subtext,
+    fontFamily: "OpenSans_400Regular",
+  },
+  subtitleBold: {
+    fontFamily: "Nunito_800ExtraBold",
+    color: colors.subtext,
+  },
+  cardInner: {
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    gap: spacing.md,
+  },
+  fieldLabel: {
+    fontSize: 20,
+    fontFamily: "Nunito_800ExtraBold",
+    color: "#000000",
+    marginBottom: spacing.xs,
+  },
+  copyIconButton: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     backgroundColor: "#000000",
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: 0,
-    marginHorizontal: -spacing.md,
-    marginTop: -spacing.lg,
-    marginBottom: spacing.md,
-  },
-  body: { color: colors.subtext, fontSize: typography.body, fontFamily: "OpenSans_400Regular" },
-  label: { marginTop: spacing.sm, marginBottom: spacing.xs, color: colors.subtext, fontWeight: "600" },
-  codeRow: { flexDirection: "row", alignItems: "center" },
-  codeField: {
-    flex: 1,
-    backgroundColor: "#fafafa",
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
-    color: colors.text,
-    fontWeight: "700",
-  },
-  actionsRow: { marginTop: spacing.sm, flexDirection: "row", gap: spacing.xs },
-  actionButton: {
-    flex: 1,
-    backgroundColor: colors.text,
-    borderRadius: 12,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
     alignItems: "center",
+    justifyContent: "center",
   },
-  copyButtonText: { color: "#ffffff", fontWeight: "700" },
-  note: { color: colors.text, fontSize: typography.body, marginTop: spacing.sm, fontFamily: "OpenSans_400Regular" },
+  buttonWrap: {
+    marginTop: spacing.md,
+    marginBottom: spacing.md,
+    gap: spacing.md,
+  },
   activityTitle: {
     marginTop: spacing.lg,
     marginBottom: spacing.sm,
-    color: "#ffffff",
-    fontSize: typography.subtitle,
-    fontFamily: "OpenSans_700Bold",
+    fontSize: 20,
+    fontFamily: "Nunito_800ExtraBold",
+    color: "#000000",
   },
-  activityText: { color: colors.text, fontSize: typography.body, fontWeight: "600" },
-  activityMeta: { color: colors.subtext, marginTop: spacing.xs, fontSize: 12 },
+  activityCardInner: {
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+  },
+  activityPlayerName: {
+    color: "#000000",
+    fontSize: typography.body,
+    fontFamily: "Nunito_800ExtraBold",
+    marginBottom: 2,
+  },
+  activityText: {
+    color: colors.text,
+    fontSize: typography.body,
+    fontFamily: "OpenSans_400Regular",
+    fontWeight: "600",
+  },
+  activityMeta: {
+    color: colors.subtext,
+    marginTop: spacing.xs,
+    fontSize: typography.small,
+    fontFamily: "OpenSans_400Regular",
+  },
 });
 
 function normalizeParam(value: string | string[] | undefined) {
@@ -142,7 +193,7 @@ function normalizeParam(value: string | string[] | undefined) {
 
 async function refreshActivity(huntId: string, setActivity: (events: ActivityEvent[]) => void) {
   try {
-    const events = await listActivityEvents(huntId, 10);
+    const events = await listActivityEvents(huntId, 20);
     setActivity(events);
   } catch (error) {
     Alert.alert("Unable to load activity", getErrorMessage(error));

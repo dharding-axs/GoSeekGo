@@ -1,12 +1,12 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Button } from "@/components/common/Button";
 import { Card } from "@/components/common/Card";
 import { Screen } from "@/components/common/Screen";
 import { TextField } from "@/components/common/TextField";
 import { joinHunt } from "@/features/players/api";
-import { spacing, typography } from "@/theme";
+import { colors, spacing, typography } from "@/theme";
 import { getErrorMessage } from "@/utils/error";
 
 export default function JoinHuntScreen() {
@@ -55,25 +55,42 @@ export default function JoinHuntScreen() {
 
   return (
     <Screen>
+      <ScrollView keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       <Text style={styles.title}>Join Game</Text>
-      <Card>
-        <TextField
-          label="Join Code"
-          value={code}
-          onChangeText={setCode}
-          placeholder="PARTY1"
-          autoCapitalize="characters"
-        />
-        <TextField
-          label="Player name"
-          value={displayName}
-          onChangeText={setDisplayName}
-          placeholder="Alex"
-        />
-      </Card>
-      <View style={styles.actions}>
-        <Button label="Join Game" onPress={onJoin} loading={loading} />
+      <Text style={styles.subtitle}>Add your name for other players to see.</Text>
+      <View style={styles.cardsWrap}>
+        <Card flat backgroundColor="#22D3EE">
+          <View style={styles.cardInner}>
+            <View>
+              <Text style={styles.fieldLabel}>Join code</Text>
+              <TextField
+                borderColor="#EC4899"
+                placeholderTextColor="#F9A8D4"
+                label="Join Code"
+                value={code}
+                onChangeText={setCode}
+                placeholder="PARTY1"
+                autoCapitalize="characters"
+              />
+            </View>
+            <View>
+              <Text style={styles.fieldLabel}>Player name</Text>
+              <TextField
+                borderColor="#EC4899"
+                placeholderTextColor="#F9A8D4"
+                label="Player name"
+                value={displayName}
+                onChangeText={setDisplayName}
+                placeholder="Alex"
+              />
+            </View>
+            <View style={styles.buttonWrap}>
+              <Button label="Join game" tone="pink" onPress={onJoin} loading={loading} />
+            </View>
+          </View>
+        </Card>
       </View>
+      </ScrollView>
     </Screen>
   );
 }
@@ -85,17 +102,35 @@ function normalizeParam(value: string | string[] | undefined) {
 
 const styles = StyleSheet.create({
   title: {
-    alignSelf: "stretch",
-    fontSize: typography.title,
-    fontFamily: "OpenSans_700Bold",
-    color: "#ffffff",
-    backgroundColor: "#000000",
+    fontSize: 30,
+    fontFamily: "Nunito_800ExtraBold",
+    color: "#000000",
+    paddingTop: spacing.sm + spacing.sm / 2,
+    paddingBottom: spacing.sm / 2,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: 0,
-    marginHorizontal: -spacing.md,
-    marginTop: -spacing.lg,
-    marginBottom: spacing.md,
   },
-  actions: { marginTop: spacing.md },
+  subtitle: {
+    paddingHorizontal: spacing.md,
+    fontSize: typography.body,
+    color: colors.subtext,
+    fontFamily: "OpenSans_400Regular",
+  },
+  cardsWrap: {
+    paddingHorizontal: spacing.md,
+    marginTop: spacing.sm * 2,
+  },
+  cardInner: {
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    gap: spacing.md,
+  },
+  buttonWrap: {
+    marginTop: spacing.md,
+  },
+  fieldLabel: {
+    fontSize: 20,
+    fontFamily: "Nunito_800ExtraBold",
+    color: "#000000",
+    marginBottom: spacing.xs,
+  },
 });

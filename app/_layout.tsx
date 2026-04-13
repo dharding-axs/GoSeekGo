@@ -1,5 +1,6 @@
 import { Stack } from "expo-router";
 import { OpenSans_400Regular, OpenSans_700Bold } from "@expo-google-fonts/open-sans";
+import { Nunito_800ExtraBold } from "@expo-google-fonts/nunito";
 import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
 import "react-native-reanimated";
@@ -9,6 +10,7 @@ export default function RootLayout() {
   const [fontsLoaded] = useFonts({
     OpenSans_400Regular,
     OpenSans_700Bold,
+    Nunito_800ExtraBold,
   });
 
   if (!fontsLoaded) {
@@ -22,7 +24,8 @@ export default function RootLayout() {
           headerTitle: () => <HeaderTitleTabs />,
           headerBackVisible: false,
           headerBackButtonDisplayMode: "minimal",
-          headerTintColor: "#111111",
+          headerTintColor: "#ffffff",
+          headerStyle: { backgroundColor: "#000000" },
         }}
       >
         <Stack.Screen name="index" options={{ title: "Photo Hunt" }} />
@@ -33,7 +36,7 @@ export default function RootLayout() {
         <Stack.Screen name="player/play" options={{ title: "Game" }} />
         <Stack.Screen name="player/leaderboard" options={{ title: "Leaderboard" }} />
       </Stack>
-      <StatusBar style="auto" />
+      <StatusBar style="light" />
     </>
   );
 }
